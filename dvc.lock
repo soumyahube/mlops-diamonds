@@ -37,3 +37,51 @@ stages:
       md5: a3f2a2ce9841bda5216da3e07b921c38
       size: 1800008
       isexec: true
+  train:
+    cmd: python -m src.train
+    deps:
+    - path: data/processed/diamonds_features.csv
+      hash: md5
+      md5: a3f2a2ce9841bda5216da3e07b921c38
+      size: 1800008
+      isexec: true
+    - path: src/evaluate.py
+      hash: md5
+      md5: cbc7a4a15c2dc7a27c74104d31fcb4ed
+      size: 2471
+      isexec: true
+    - path: src/explain.py
+      hash: md5
+      md5: 75239ad887ed81eb900afb6a7315f35f
+      size: 1599
+      isexec: true
+    - path: src/save_model.py
+      hash: md5
+      md5: 4bd70f4112c791cb65af7102664aedee
+      size: 724
+      isexec: true
+    - path: src/train.py
+      hash: md5
+      md5: 192df7efbeb54bdabb084ffb132c7f31
+      size: 5035
+      isexec: true
+    params:
+      params.yaml:
+        train.learning_rate: 0.1
+        train.log_target: true
+        train.max_depth: 10
+        train.model: gradient_boosting
+        train.n_estimators: 200
+        train.random_state: 42
+        train.test_size: 0.2
+    outs:
+    - path: models/metrics.json
+      hash: md5
+      md5: 214624703a56e6d23ba6dd60e30cd59b
+      size: 120
+      isexec: true
+    - path: models/model.pkl
+      hash: md5
+      md5: 2b57ac0bf580ad274f0e249222bd762c
+      size: 11378111
+      isexec: true
