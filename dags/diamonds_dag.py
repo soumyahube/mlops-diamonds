@@ -1,126 +1,153 @@
-"""DAG diamonds_pipeline : vérifications, entraînements indépendants, puis Registry.
+"""DAG diamonds_pipeline : des données brutes jusqu'au modèle champion dans MLflow.
 
-                                  ┌─ train_linear ─┐
-check_env -> check_data ->        ├─ train_rf ─────┤
-check_mlflow ->                   ├─ train_rf_log ─┼-> register_best
-                                  └─ train_gb_log ─┘
-
-- Les tâches `train_*` sont indépendantes : si l'une échoue, les autres tournent quand même.
-- `register_best` s'exécute une fois que TOUTES les tâches de train sont terminées
-  (réussies ou non) et enregistre le meilleur run dans le Model Registry.
-
-Déclenchement manuel (schedule=None) depuis l'interface Airflow.
+check_env -> check_mlflow -> check_raw_data -> prepare_data -> check_features
+          -> [train_* en parallèle] -> register_best -> check_champion
 """
 import os
+import subprocess
+import sys
 from datetime import datetime, timedelta
 
 import pandas as pd
 import yaml
 from airflow import DAG
-from airflow.operators.bash import BashOperator
 from airflow.operators.python import PythonOperator
 
 PROJECT_DIR = "/opt/airflow"
 PARAMS_PATH = f"{PROJECT_DIR}/params.yaml"
+RAW_PATH = f"{PROJECT_DIR}/data/raw/diamonds.csv"
+MODEL_NAME = "diamonds-price-model"
+
+RAW_COLUMNS = {"carat", "cut", "color", "clarity", "depth", "table", "price", "x", "y", "z"}
+FEATURE_COLUMNS = {"carat", "cut", "color", "clarity", "volume", "price"}
+
+
+def load_params() -> dict:
+    with open(PARAMS_PATH) as f:
+        return yaml.safe_load(f)
+
+
+def features_path() -> str:
+    return os.path.join(PROJECT_DIR, load_params()["train"]["train_path"])
+
+
+def run_module(module: str):
+    """Lance `python -m <module>` depuis la racine du projet."""
+    subprocess.run([sys.executable, "-m", module], cwd=PROJECT_DIR, check=True)
+
+
+def check_columns(path: str, expected: set) -> pd.DataFrame:
+    if not os.path.exists(path):
+        raise FileNotFoundError(f"{path} introuvable")
+    df = pd.read_csv(path)
+    missing = expected - set(df.columns)
+    if missing:
+        raise ValueError(f"{path} : colonnes manquantes {sorted(missing)}")
+    if df.empty:
+        raise ValueError(f"{path} est vide")
+    print(f"OK - {path} : {len(df)} lignes")
+    return df
 
 
 def check_env():
-    """Les identifiants DagsHub arrivent bien dans le conteneur ?"""
     uri = os.environ.get("MLFLOW_TRACKING_URI")
-    if not uri:
-        raise RuntimeError("MLFLOW_TRACKING_URI manquante (vérifie docker-compose.yaml)")
-    if "mlflow:5000" not in uri:
-        raise RuntimeError(f"URI inattendue : {uri} (attendu : http://mlflow:5000)")
-    print("OK - MLFLOW_TRACKING_URI =", uri)
-
-
-def check_data():
-    """Le CSV d'entraînement est bien monté dans le conteneur ?"""
-    with open(PARAMS_PATH) as f:
-        train_path = yaml.safe_load(f)["train"]["train_path"]
-    full_path = os.path.join(PROJECT_DIR, train_path)
-    if not os.path.exists(full_path):
-        raise FileNotFoundError(f"{full_path} introuvable (as-tu fait `dvc pull` sur ta machine ?)")
-    df = pd.read_csv(full_path)
-    print(f"OK - {full_path} : {len(df)} lignes, colonnes = {list(df.columns)}")
+    if not uri or "mlflow:5000" not in uri:
+        raise RuntimeError(f"MLFLOW_TRACKING_URI incorrecte : {uri}")
+    print("OK -", uri)
 
 
 def check_mlflow():
-    """Le conteneur Airflow arrive-t-il à joindre le serveur MLflow ?"""
-    import mlflow
     from mlflow.tracking import MlflowClient
 
-    mlflow.set_tracking_uri(os.environ["MLFLOW_TRACKING_URI"])
-    exps = MlflowClient().search_experiments()
-    print(f"OK - MLflow joignable, expériences : {[e.name for e in exps]}")
+    exps = MlflowClient(os.environ["MLFLOW_TRACKING_URI"]).search_experiments()
+    print("OK - expériences :", [e.name for e in exps])
+
+
+def check_raw_data():
+    check_columns(RAW_PATH, RAW_COLUMNS)
+
+
+def prepare_data():
+    """data/raw/diamonds.csv -> chargement, nettoyage, features (src.prepare)."""
+    run_module("src.prepare")
+
+
+def check_features():
+    df = check_columns(features_path(), FEATURE_COLUMNS)
+    nulls = int(df[sorted(FEATURE_COLUMNS)].isna().sum().sum())
+    if nulls:
+        raise ValueError(f"{nulls} valeurs manquantes")
+    if (df["volume"] <= 0).any() or (df["price"] <= 0).any():
+        raise ValueError("volume ou price <= 0")
 
 
 def load_runs() -> dict:
-    """Lit la section `experiments` de params.yaml -> {nom: overrides}.
-
-    Relu à chaque analyse du DAG par Airflow (environ toutes les 30 s) :
-    modifier params.yaml suffit à changer les tâches, sans rebuild.
-    """
-    with open(PARAMS_PATH) as f:
-        cfg = yaml.safe_load(f)
-    runs = cfg.get("experiments") or []
+    """Section `experiments` de params.yaml -> {nom: overrides}."""
+    runs = load_params().get("experiments") or []
     if not runs:
-        return {"default": {}}          # un seul run avec la section `train:`
-    result = {}
-    for run in runs:
-        run = dict(run)
-        name = run.pop("name")
-        result[name] = run
-    return result
-
-
-CONFIGS = load_runs()
+        return {"default": {}}
+    return {r["name"]: {k: v for k, v in r.items() if k != "name"} for r in runs}
 
 
 def train_config(overrides: dict):
-    """Lance src.train avec les paramètres de params.yaml, modifiés par `overrides`."""
-    os.chdir(PROJECT_DIR)          # params.yaml et data/ sont en chemins relatifs
+    os.chdir(PROJECT_DIR)
     from src.train import main
 
     main(overrides=overrides)
 
 
-default_args = {
-    "owner": "mlops",
-    "retries": 1,
-    "retry_delay": timedelta(minutes=1),
-}
+def register_best(**context):
+    """Enregistre le meilleur run, seulement si au moins un entraînement a réussi."""
+    dag_run = context["dag_run"]
+    states = [
+        dag_run.get_task_instance(task_id).state
+        for task_id in context["task"].upstream_task_ids
+    ]
+    if "success" not in states:
+        raise RuntimeError("Aucun entraînement réussi : rien à enregistrer")
+    run_module("src.register_best")
+
+
+def check_champion():
+    from mlflow.tracking import MlflowClient
+
+    client = MlflowClient(os.environ["MLFLOW_TRACKING_URI"])
+    version = client.get_model_version_by_alias(MODEL_NAME, "champion")
+    print(f"OK - champion : {MODEL_NAME} v{version.version} (run {version.run_id})")
+
 
 with DAG(
     dag_id="diamonds_pipeline",
-    description="Test de la chaîne Airflow + DVC data + MLflow (DagsHub)",
-    default_args=default_args,
+    description="Données brutes -> préparation -> entraînement -> MLflow Registry",
+    default_args={"owner": "mlops", "retries": 1, "retry_delay": timedelta(minutes=1)},
     start_date=datetime(2026, 11, 1),
     schedule=None,
     catchup=False,
+    max_active_runs=1,       # évite deux écritures simultanées du CSV
     tags=["diamonds", "mlops"],
 ) as dag:
 
     t_env = PythonOperator(task_id="check_env", python_callable=check_env)
-    t_data = PythonOperator(task_id="check_data", python_callable=check_data)
     t_mlflow = PythonOperator(task_id="check_mlflow", python_callable=check_mlflow)
+    t_raw = PythonOperator(task_id="check_raw_data", python_callable=check_raw_data)
+    t_prepare = PythonOperator(task_id="prepare_data", python_callable=prepare_data)
+    t_features = PythonOperator(task_id="check_features", python_callable=check_features)
 
-    # Une tâche par configuration : chacune crée un run dans MLflow.
-    # Elles ne dépendent pas les unes des autres (exécution en parallèle).
     train_tasks = [
         PythonOperator(
             task_id=f"train_{name}",
             python_callable=train_config,
             op_kwargs={"overrides": overrides},
         )
-        for name, overrides in CONFIGS.items()
+        for name, overrides in load_runs().items()
     ]
 
-    t_register = BashOperator(
+    t_register = PythonOperator(
         task_id="register_best",
-        bash_command=f"cd {PROJECT_DIR} && python -m src.register_best",
-        trigger_rule="all_done",   # attend la fin de tous les train, même si certains ont échoué
+        python_callable=register_best,
+        trigger_rule="all_done",
     )
+    t_champion = PythonOperator(task_id="check_champion", python_callable=check_champion)
 
-    t_env >> t_data >> t_mlflow >> train_tasks
-    train_tasks >> t_register
+    t_env >> t_mlflow >> t_raw >> t_prepare >> t_features >> train_tasks
+    train_tasks >> t_register >> t_champion
