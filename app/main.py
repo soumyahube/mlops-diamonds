@@ -1,20 +1,24 @@
 """API de prédiction du prix d'un diamant.
 
-Lancement local : uvicorn app.main:app --reload
+Lancement local (depuis la racine) : uvicorn app.main:app --reload
 Documentation interactive : http://localhost:8000/docs
 """
 import os
 from typing import Literal
 
-import joblib
+import mlflow
 import pandas as pd
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
-MODEL_PATH = os.environ.get("MODEL_PATH", "models/model.pkl")
+from src.prediction_log import log_prediction, set_true_price
 
-# Chargé UNE seule fois au démarrage (pas à chaque requête)
-model = joblib.load(MODEL_PATH)
+MODEL_NAME = "diamonds-price-model"
+mlflow.set_tracking_uri(os.environ.get("MLFLOW_TRACKING_URI", "http://localhost:5000"))
+
+# Champion chargé UNE seule fois au démarrage
+version = mlflow.MlflowClient().get_model_version_by_alias(MODEL_NAME, "champion").version
+model = mlflow.sklearn.load_model(f"models:/{MODEL_NAME}/{version}")
 
 app = FastAPI(title="API prix des diamants")
 
@@ -27,14 +31,26 @@ class Diamond(BaseModel):
     volume: float = Field(gt=0, examples=[115.0], description="x * y * z en mm3")
 
 
+class Feedback(BaseModel):
+    id: str
+    price: float = Field(gt=0)
+
+
 @app.get("/health")
 def health():
-    return {"status": "ok"}
+    return {"status": "ok", "model_version": version}
 
 
 @app.post("/predict")
 def predict(d: Diamond):
-    # mêmes noms de colonnes que lors de l'entraînement
-    df = pd.DataFrame([d.model_dump()])
-    price = float(model.predict(df)[0])
-    return {"price_usd": round(price, 2)}
+    features = d.model_dump()
+    price = float(model.predict(pd.DataFrame([features]))[0])
+    row_id = log_prediction(features, price, version)
+    return {"id": row_id, "price_usd": round(price, 2)}
+
+
+@app.post("/feedback")
+def feedback(f: Feedback):
+    if not set_true_price(f.id, f.price):
+        raise HTTPException(status_code=404, detail="id inconnu")
+    return {"status": "ok"}
