@@ -121,7 +121,14 @@ def performance(df: pd.DataFrame) -> dict:
         result["r2"] = 1 - (err**2).sum() / ((y - y.mean()) ** 2).sum()
     return {k: float(v) for k, v in result.items()}
 
+def target_drift(reference, current):
+    """Écart entre les vrais prix actuels et ceux de l'entraînement."""
+    from scipy.stats import wasserstein_distance
 
+    prices = current["price"].dropna()
+    if len(prices) < MIN_LABELED:
+        return None
+    return float(wasserstein_distance(reference["price"], prices) / reference["price"].std())
 def run() -> bool:
     """Renvoie True s'il y a une alerte."""
     current = read_log()
@@ -137,10 +144,14 @@ def run() -> bool:
     html = os.path.join(OUT_DIR, "drift.html")
     drifted = detect_drift(reference, current, html)
     perf = performance(current)
-    alert = len(drifted) >= MIN_DRIFTED or perf.get("mae", 0) > MAX_MAE
+    target = target_drift(reference, current)
+    target_alert = target is not None and target >= 0.1
+    alert = len(drifted) >= MIN_DRIFTED or perf.get("mae", 0) > MAX_MAE or target_alert
 
     mlflow.set_experiment("diamonds-monitoring")
     with mlflow.start_run():
+        if target is not None:
+            mlflow.log_metric("target_drift", target)
         mlflow.log_metrics({"n_rows": len(current), "n_drifted": len(drifted),
                             "n_labeled": int(current["price"].notna().sum()),
                             "alert": int(alert), **perf})
