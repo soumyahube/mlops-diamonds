@@ -1,0 +1,14 @@
+FROM python:3.12-slim
+
+WORKDIR /app
+
+# 1) dépendances d'abord (cache Docker)
+COPY requirements-api.txt .
+RUN pip install --no-cache-dir --default-timeout=100 --retries 10 -r requirements-api.txt
+
+# 2) puis le code et le modèle (models/model.pkl est produit par `dvc repro`)
+COPY app/ ./app/
+COPY models/model.pkl ./models/model.pkl
+
+EXPOSE 8000
+CMD ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]

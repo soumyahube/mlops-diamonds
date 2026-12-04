@@ -11,3 +11,25 @@ stages:
       - clean.max_dimension_mm
     outs:
       - ${data.processed_path}
+
+  train:
+    cmd: python -m src.train
+    deps:
+      - ${train.train_path}
+      - src/train.py
+      - src/evaluate.py
+      - src/save_model.py
+      - src/explain.py
+    params:
+      - train.model
+      - train.log_target
+      - train.test_size
+      - train.random_state
+      - train.n_estimators
+      - train.max_depth
+      - train.learning_rate
+    outs:
+      - models/model.pkl
+    metrics:
+      - models/metrics.json:
+          cache: false
