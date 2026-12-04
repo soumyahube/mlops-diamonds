@@ -136,7 +136,12 @@ def main(params_path: str = "params.yaml", overrides: dict | None = None) -> Non
         mlflow.sklearn.log_model(
             model,
             name="model",
-            skops_trusted_types=["sklearn.tree._tree.Tree"],
+            skops_trusted_types=[
+                "sklearn.tree._tree.Tree",
+                "numpy.core._multiarray_umath.expm1",
+                "numpy.core._multiarray_umath.log1p",
+                "sklearn._loss._loss.CyHalfSquaredError",
+         ],
         )
 
         save_model(model, metrics)

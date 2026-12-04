@@ -98,6 +98,23 @@ services:
     <<: *airflow-common
     command: scheduler
     restart: always
+  
+  api:
+    build:
+      context: .
+      dockerfile: app/Dockerfile.api
+    image: diamonds-api:latest
+    ports:
+      - "8000:8000"
+    environment:
+      MLFLOW_TRACKING_URI: http://mlflow:5000
+      MONITORING_DB: /app/data/monitoring/predictions.db
+    volumes:
+      - ./data/monitoring:/app/data/monitoring
+    depends_on:
+      mlflow:
+        condition: service_healthy
+    restart: on-failure
 
 volumes:
   postgres-db:
