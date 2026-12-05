@@ -4,6 +4,9 @@ Chaque run est enregistré dans le Tracking MLflow (paramètres, métriques,
 graphiques, modèle comme artefact). Le Model Registry n'est PAS alimenté ici :
 on y enregistre seulement le meilleur modèle avec src/register_best.py.
 
+Avec `search: true`, les hyperparamètres sont choisis par random search
+(valeurs possibles dans la section `search_space` de params.yaml).
+
 Usage : python -m src.train
 """
 import logging
@@ -18,10 +21,9 @@ from dotenv import load_dotenv
 from sklearn.compose import ColumnTransformer, TransformedTargetRegressor
 from sklearn.ensemble import GradientBoostingRegressor, RandomForestRegressor
 from sklearn.linear_model import LinearRegression
-from sklearn.model_selection import train_test_split
+from sklearn.model_selection import RandomizedSearchCV, train_test_split
 from sklearn.pipeline import Pipeline
 from sklearn.preprocessing import OrdinalEncoder
-
 
 from src.evaluate import (
     evaluate_model,
@@ -90,9 +92,38 @@ def build_pipeline(params: dict):
 
 
 def train_model(X_train, y_train, params: dict):
+    """Entraînement avec les hyperparamètres fixes de params."""
     model = build_pipeline(params)
     model.fit(X_train, y_train)
     return model
+
+
+def tune_model(X_train, y_train, params: dict, space: dict):
+    """Random search + validation croisée, sur le jeu d'entraînement seul.
+
+    Retourne (meilleur modèle, meilleurs hyperparamètres, MAE de CV).
+    """
+    model = build_pipeline(params)
+
+    # nom complet de chaque paramètre
+    # (ex. max_depth -> regressor__model__max_depth avec log_target)
+    prefix = "regressor__model__" if params["log_target"] else "model__"
+    distributions = {prefix + name: values for name, values in space.items()}
+
+    search = RandomizedSearchCV(
+        model,
+        distributions,
+        n_iter=params.get("n_iter", 10),
+        cv=params.get("cv", 3),
+        scoring="neg_mean_absolute_error",   # en dollars
+        random_state=params["random_state"],
+        n_jobs=2,                            # mettre 1 si la mémoire manque
+        verbose=1,
+    )
+    search.fit(X_train, y_train)
+
+    best = {k.removeprefix(prefix): v for k, v in search.best_params_.items()}
+    return search.best_estimator_, best, -search.best_score_
 
 
 def main(params_path: str = "params.yaml", overrides: dict | None = None) -> None:
@@ -103,6 +134,10 @@ def main(params_path: str = "params.yaml", overrides: dict | None = None) -> Non
     if overrides:                       # ex. {"model": "linear", "log_target": False}
         params.update(overrides)
 
+    # pas de recherche pour un modèle sans search_space (ex. linear)
+    space = all_params.get("search_space", {}).get(params["model"])
+    use_search = bool(params.get("search") and space)
+
     df = pd.read_csv(params["train_path"])
     logger.info("Données chargées : %d lignes", len(df))
     X_train, X_test, y_train, y_test = split_data(
@@ -112,12 +147,27 @@ def main(params_path: str = "params.yaml", overrides: dict | None = None) -> Non
     mlflow.set_tracking_uri(os.environ["MLFLOW_TRACKING_URI"])
     mlflow.set_experiment("diamonds-price")
 
-    run_name = f"{params['model']}_log{params['log_target']}_depth{params['max_depth']}"
+    suffix = "search" if use_search else f"depth{params['max_depth']}"
+    run_name = f"{params['model']}_log{params['log_target']}_{suffix}"
+
     with mlflow.start_run(run_name=run_name):
-        mlflow.log_params(params)
+        logged = dict(params)
+        logged["search"] = use_search
+        if use_search:
+            # les valeurs fixes recherchées ne sont pas utilisées
+            for name in space:
+                logged.pop(name, None)
+        mlflow.log_params(logged)
         mlflow.log_param("n_rows", len(df))
 
-        model = train_model(X_train, y_train, params)
+        if use_search:
+            model, best, cv_mae = tune_model(X_train, y_train, params, space)
+            mlflow.log_params(best)
+            mlflow.log_metric("cv_mae", cv_mae)
+            logger.info("Meilleurs hyperparamètres : %s", best)
+        else:
+            model = train_model(X_train, y_train, params)
+
         metrics = evaluate_model(model, X_test, y_test)
         mlflow.log_metrics(metrics)
 
@@ -141,7 +191,7 @@ def main(params_path: str = "params.yaml", overrides: dict | None = None) -> Non
                 "numpy.core._multiarray_umath.expm1",
                 "numpy.core._multiarray_umath.log1p",
                 "sklearn._loss._loss.CyHalfSquaredError",
-         ],
+            ],
         )
 
         save_model(model, metrics)

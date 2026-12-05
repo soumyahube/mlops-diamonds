@@ -16,6 +16,21 @@ train:
   n_estimators: 200
   max_depth: 10
   learning_rate: 0.1
+  search: false           # true = hyperparamètres choisis par random search
+  n_iter: 10              # nombre de combinaisons testées
+  cv: 3                   # nombre de plis de validation croisée
+
+# Valeurs possibles, utilisées seulement quand search: true.
+search_space:
+  random_forest:
+    n_estimators: [100, 200, 300, 500]
+    max_depth: [6, 8, 10, 15, 20]
+    min_samples_leaf: [1, 2, 5, 10]
+  gradient_boosting:
+    n_estimators: [100, 200, 300, 500]
+    max_depth: [3, 5, 7, 10]
+    learning_rate: [0.01, 0.05, 0.1, 0.2]
+    subsample: [0.7, 0.85, 1.0]
 
 # Utilisé par le DAG Airflow : une tâche et un run MLflow par entrée.
 # Chaque entrée peut redéfinir n'importe quel paramètre de `train:`.
@@ -25,12 +40,11 @@ experiments:
   - name: linear
     model: linear
     log_target: false
-  - name: rf
+  - name: rf_search
     model: random_forest
     log_target: false
-  - name: rf_log
-    model: random_forest
-    log_target: true
-  - name: gb_log
+    search: true
+  - name: gb_log_search
     model: gradient_boosting
     log_target: true
+    search: true
