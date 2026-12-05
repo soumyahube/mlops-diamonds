@@ -47,6 +47,27 @@ FEATURE_NAMES = CATEGORICAL + NUMERICAL   # ordre après ColumnTransformer
 TARGET = "price"
 
 
+# Hyperparamètres réellement utilisés par chaque modèle (voir build_pipeline)
+MODEL_PARAMS = {
+    "linear": [],
+    "random_forest": ["n_estimators", "max_depth"],
+    "gradient_boosting": ["n_estimators", "max_depth", "learning_rate"],
+}
+
+
+def params_to_log(params: dict, use_search: bool) -> dict:
+    """Garde seulement les paramètres qui ont un effet sur ce run."""
+    keys = ["train_path", "model", "log_target", "test_size", "random_state"]
+    if use_search:
+        # les hyperparamètres retenus sont loggés après la recherche
+        keys += ["n_iter", "cv"]
+    else:
+        keys += MODEL_PARAMS[params["model"]]
+    logged = {k: params[k] for k in keys if k in params}
+    logged["search"] = use_search
+    return logged
+
+
 def split_data(df: pd.DataFrame, test_size: float, random_state: int):
     X = df.drop(columns=[TARGET])
     y = df[TARGET]
@@ -147,17 +168,14 @@ def main(params_path: str = "params.yaml", overrides: dict | None = None) -> Non
     mlflow.set_tracking_uri(os.environ["MLFLOW_TRACKING_URI"])
     mlflow.set_experiment("diamonds-price")
 
-    suffix = "search" if use_search else f"depth{params['max_depth']}"
-    run_name = f"{params['model']}_log{params['log_target']}_{suffix}"
+    run_name = f"{params['model']}_log{params['log_target']}"
+    if use_search:
+        run_name += "_search"
+    elif "max_depth" in MODEL_PARAMS.get(params["model"], []):
+        run_name += f"_depth{params['max_depth']}"
 
     with mlflow.start_run(run_name=run_name):
-        logged = dict(params)
-        logged["search"] = use_search
-        if use_search:
-            # les valeurs fixes recherchées ne sont pas utilisées
-            for name in space:
-                logged.pop(name, None)
-        mlflow.log_params(logged)
+        mlflow.log_params(params_to_log(params, use_search))
         mlflow.log_param("n_rows", len(df))
 
         if use_search:
