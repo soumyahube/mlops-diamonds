@@ -40,9 +40,9 @@ experiments:
   - name: linear
     model: linear
     log_target: false
-  - name: rf_search
+  - name: rf_log_search
     model: random_forest
-    log_target: false
+    log_target: true
     search: true
   - name: gb_log_search
     model: gradient_boosting
