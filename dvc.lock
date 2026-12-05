@@ -62,17 +62,58 @@ stages:
       isexec: true
     - path: src/train.py
       hash: md5
-      md5: 192df7efbeb54bdabb084ffb132c7f31
-      size: 5035
+      md5: 52da61044eea4269790484ba36310c65
+      size: 8020
       isexec: true
     params:
       params.yaml:
+        search_space:
+          random_forest:
+            n_estimators:
+            - 100
+            - 200
+            - 300
+            - 500
+            max_depth:
+            - 6
+            - 8
+            - 10
+            - 15
+            - 20
+            min_samples_leaf:
+            - 1
+            - 2
+            - 5
+            - 10
+          gradient_boosting:
+            n_estimators:
+            - 100
+            - 200
+            - 300
+            - 500
+            max_depth:
+            - 3
+            - 5
+            - 7
+            - 10
+            learning_rate:
+            - 0.01
+            - 0.05
+            - 0.1
+            - 0.2
+            subsample:
+            - 0.7
+            - 0.85
+            - 1.0
+        train.cv: 3
         train.learning_rate: 0.1
         train.log_target: true
         train.max_depth: 10
         train.model: gradient_boosting
         train.n_estimators: 200
+        train.n_iter: 5
         train.random_state: 42
+        train.search: false
         train.test_size: 0.2
     outs:
     - path: models/metrics.json

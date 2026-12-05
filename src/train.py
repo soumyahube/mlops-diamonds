@@ -50,8 +50,8 @@ TARGET = "price"
 # Hyperparamètres réellement utilisés par chaque modèle (voir build_pipeline)
 MODEL_PARAMS = {
     "linear": [],
-    "random_forest": ["n_estimators", "max_depth"],
-    "gradient_boosting": ["n_estimators", "max_depth", "learning_rate"],
+    "random_forest": ["n_estimators", "max_depth", "min_samples_leaf"],
+    "gradient_boosting": ["n_estimators", "max_depth", "learning_rate", "subsample"],
 }
 
 
@@ -89,6 +89,7 @@ def build_pipeline(params: dict):
         regressor = RandomForestRegressor(
             n_estimators=params["n_estimators"],
             max_depth=params["max_depth"],
+            min_samples_leaf=params.get("min_samples_leaf", 1),
             random_state=params["random_state"],
             n_jobs=-1,
         )
@@ -97,6 +98,7 @@ def build_pipeline(params: dict):
             n_estimators=params["n_estimators"],
             max_depth=params["max_depth"],
             learning_rate=params["learning_rate"],
+            subsample=params.get("subsample", 1.0),
             random_state=params["random_state"],
         )
     else:

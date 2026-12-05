@@ -17,7 +17,7 @@ train:
   max_depth: 10
   learning_rate: 0.1
   search: false           # true = hyperparamètres choisis par random search
-  n_iter: 10              # nombre de combinaisons testées
+  n_iter: 10            # nombre de combinaisons testées
   cv: 3                   # nombre de plis de validation croisée
 
 # Valeurs possibles, utilisées seulement quand search: true.
