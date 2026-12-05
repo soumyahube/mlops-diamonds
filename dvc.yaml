@@ -28,6 +28,10 @@ stages:
       - train.n_estimators
       - train.max_depth
       - train.learning_rate
+      - train.search
+      - train.n_iter
+      - train.cv
+      - search_space
     outs:
       - models/model.pkl
     metrics:
