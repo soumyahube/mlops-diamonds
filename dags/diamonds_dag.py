@@ -1,7 +1,8 @@
 """DAG diamonds_pipeline : des données brutes jusqu'au modèle champion dans MLflow.
 
-check_env -> check_mlflow -> check_raw_data -> prepare_data -> check_features
-          -> [train_* en parallèle] -> register_best -> check_champion
+check_env -> check_mlflow -> champion_before -> check_raw_data -> prepare_data
+          -> check_features -> [train_* en parallèle] -> register_best
+          -> check_champion -> notify_new_champion
 """
 import os
 import subprocess
@@ -116,6 +117,75 @@ def check_champion():
     print(f"OK - champion : {MODEL_NAME} v{version.version} (run {version.run_id})")
 
 
+# ---------------------------------------------------------------------------
+# Notification : nouveau champion
+# ---------------------------------------------------------------------------
+def get_champion():
+    """Infos du champion actuel, ou None s'il n'existe pas encore."""
+    from mlflow.tracking import MlflowClient
+
+    client = MlflowClient(os.environ["MLFLOW_TRACKING_URI"])
+    try:
+        mv = client.get_model_version_by_alias(MODEL_NAME, "champion")
+    except Exception:
+        return None
+    mae = client.get_run(mv.run_id).data.metrics.get("mae")
+    return {"version": mv.version, "run_id": mv.run_id, "mae": mae}
+
+
+def champion_before():
+    """Photographie du champion AVANT l'entraînement (stockée dans XCom)."""
+    info = get_champion()
+    print("Champion avant :", info)
+    return info
+
+
+def send_alert(subject: str, text: str):
+    """Slack si SLACK_WEBHOOK_URL est défini, sinon email (SMTP Airflow)."""
+    webhook = os.environ.get("SLACK_WEBHOOK_URL")
+    if webhook:
+        import requests
+
+        r = requests.post(webhook, json={"text": f"*{subject}*\n{text}"}, timeout=10)
+        r.raise_for_status()
+        print("Alerte envoyée sur Slack")
+        return
+
+    from airflow.utils.email import send_email
+
+    to = [a.strip() for a in os.environ["ALERT_EMAIL_TO"].split(",")]
+    html = "<p>" + text.replace("\n", "<br>") + "</p>"
+    send_email(to=to, subject=subject, html_content=html)
+    print("Alerte envoyée par email à", to)
+
+
+def fmt_mae(mae) -> str:
+    return f"{mae:.1f} $" if mae is not None else "n/a"
+
+
+def notify_if_new_champion(ti):
+    before = ti.xcom_pull(task_ids="champion_before")
+    after = get_champion()
+    if after is None:
+        raise RuntimeError("Aucun champion après le pipeline")
+
+    if before and before["version"] == after["version"]:
+        print(f"Champion inchangé (v{after['version']}), pas d'alerte")
+        return
+
+    old = f"v{before['version']} (MAE {fmt_mae(before['mae'])})" if before else "aucun"
+    send_alert(
+        subject=f"[diamonds] Nouveau champion : v{after['version']}",
+        text=(
+            "Un nouveau modèle champion a été enregistré.\n"
+            f"Ancien : {old}\n"
+            f"Nouveau : v{after['version']} (MAE {fmt_mae(after['mae'])})\n"
+            f"Run : {after['run_id']}\n"
+            "Pour le déployer : docker compose restart api"
+        ),
+    )
+
+
 with DAG(
     dag_id="diamonds_pipeline",
     description="Données brutes -> préparation -> entraînement -> MLflow Registry",
@@ -129,6 +199,7 @@ with DAG(
 
     t_env = PythonOperator(task_id="check_env", python_callable=check_env)
     t_mlflow = PythonOperator(task_id="check_mlflow", python_callable=check_mlflow)
+    t_before = PythonOperator(task_id="champion_before", python_callable=champion_before)
     t_raw = PythonOperator(task_id="check_raw_data", python_callable=check_raw_data)
     t_prepare = PythonOperator(task_id="prepare_data", python_callable=prepare_data)
     t_features = PythonOperator(task_id="check_features", python_callable=check_features)
@@ -148,6 +219,7 @@ with DAG(
         trigger_rule="all_done",
     )
     t_champion = PythonOperator(task_id="check_champion", python_callable=check_champion)
+    t_notify = PythonOperator(task_id="notify_new_champion", python_callable=notify_if_new_champion)
 
-    t_env >> t_mlflow >> t_raw >> t_prepare >> t_features >> train_tasks
-    train_tasks >> t_register >> t_champion
+    t_env >> t_mlflow >> t_before >> t_raw >> t_prepare >> t_features >> train_tasks
+    train_tasks >> t_register >> t_champion >> t_notify
