@@ -206,12 +206,3 @@ Remove-Item data\monitoring\predictions.db
 - **Régression linéaire** comme point de comparaison.
 - **Réserve de 10 %** pour tester en fin de projet sur des données jamais vues.
 
-## Limites et travail restant
-
-- [ ] Tester le cas avec dérive via l'API (`$k = 1.2`) et vérifier le déclenchement du pipeline
-- [ ] Comprendre pourquoi la première exécution a déclenché `trigger_pipeline`
-- [ ] Confirmer dans `metrics.json` que 286 $ est la MAE de test du champion
-- [ ] Ajouter `data/monitoring/` au `.gitignore`
-- [ ] Réaliser la phase finale avec la réserve
-- La latence n'est pas journalisée.
-- Le réentraînement n'ajoute pas les nouvelles données : il ne corrige pas à lui seul une dérive, et l'alerte quotidienne peut se répéter.
